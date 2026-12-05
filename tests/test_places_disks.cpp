@@ -3652,6 +3652,41 @@ private slots:
         QCOMPARE(releasing.count(), 1);
         QCOMPARE(releasing.at(0).at(0).toString(), QString("/run/media/me/Photos"));
         QCOMPARE(fake->calls, (QStringList{"unmount " + at + "sdb1", "eject " + at + "sdb"}));
+
+        // 7. Stale unmounted row after external mount: if a drive is mounted externally and
+        //    opened before the sidebar refreshes (cached row still has empty roots), eject
+        //    reads the fresh mount points and leaves them on the UI thread before unmounting.
+        QTRY_VERIFY(!places.m_mounts.isRunning());
+        QTemporaryDir externalMount(QStringLiteral("/dev/shm/folio-ext-mount-XXXXXX"));
+        QVERIFY(externalMount.isValid());
+        Disk mountedHdd = usbHdd;
+        mountedHdd.mounts = {externalMount.path()};
+        mountedHdd.filesystems = {at + "sda1"};
+        mountedHdd.volumes[0].mounts = {externalMount.path()};
+        fake->disks = {mountedHdd, luksStick, multiStick, internal};
+        places.m_devices = rows; // stale unmounted row for usbHdd (empty path & mounts)
+        fake->calls.clear();
+        releasing.clear();
+
+        struct RestoreCwd {
+            QString path;
+            ~RestoreCwd() { QDir::setCurrent(path); }
+        } restoreCwd{cwdBefore};
+        QVERIFY(QDir::setCurrent(externalMount.path()));
+
+        QString cwdDuringUnmount;
+        fake->during = [&](const QString &method) {
+            if (method == "unmount")
+                cwdDuringUnmount = QDir::currentPath();
+        };
+        places.eject("", usbHdd.identity, at + "sda1");
+        QTRY_VERIFY(places.m_releasingIdentities.isEmpty());
+        fake->during = nullptr;
+        QCOMPARE(failed.count(), 0);
+        QCOMPARE(releasing.count(), 1);
+        QCOMPARE(releasing.at(0).at(0).toString(), QDir::cleanPath(externalMount.path()));
+        QCOMPARE(cwdDuringUnmount, QDir::cleanPath(home.path()));
+        QCOMPARE(fake->calls, (QStringList{"unmount " + at + "sda1", "eject " + at + "sda"}));
     }
 
     void sidebarUnmountedDriveMountingAndMenu()
